@@ -133,8 +133,8 @@
 #     FM_SESSION_START_HOLD_REASON_LIMIT, default 120 characters: tasks-axi
 #     truncates title but prints this field whole, and a captain-written hold
 #     reason is rationale prose - 73 held rows cost 37.9KB of an observed 95KB
-#     digest. A cut reason carries tasks-axi's own truncated-title marker
-#     naming the command that shows the rest.
+#     digest. A cut reason ends in "... +N chars, show --full", naming both
+#     how much was withheld and the command that prints it.
 #   - Only the plain queued (dispatchable-now) listing is bounded, by
 #     FM_SESSION_START_QUEUED_LIMIT, default 20. Anything it omits is disclosed
 #     with an exact remainder count and the command that shows the rest, so a
@@ -479,9 +479,14 @@ print_ready_queued_bounded() {
 # observed 95KB main-home digest, 40% of the whole thing, for text the startup
 # turn only needs the lede of. The rows themselves are never dropped (AGENTS.md
 # sections 7 and 10 make each one actionable at startup) - only this one field
-# is cut, and it is cut with the marker tasks-axi already uses for a truncated
-# title, so the reader recognizes one convention and knows the command that
-# reaches the rest.
+# is cut, and a cut reason ends in "... +N chars, show --full" so the reader
+# sees exactly how much text was withheld and the command that prints it.
+#
+# The marker is deliberately shorter than the one tasks-axi writes for a
+# truncated title: that one repeats the task id, which on this fleet's ids ran
+# to 58 characters and cost back more than half of what capping the field saved,
+# on every cut row, to restate the row's own first field. Same convention, minus
+# the id the reader is already looking at.
 #
 # Field structure is preserved exactly. The listing is comma-separated with
 # backslash-escaped quoted fields, so the cut walks the row rather than
@@ -552,11 +557,8 @@ cap_axi_hold_reason() {
       reason = unquote(substr($0, starts[col], ends[col] - starts[col] + 1))
       prefix = cut_units(reason, max)
       if (UNIT_COUNT <= max) { print; next }
-      id = substr($0, starts[1], ends[1] - starts[1] + 1)
-      sub(/^[[:space:]]+/, "", id)
-      id = unquote(id)
-      printf "%s\"%s... (truncated, %d chars total - use show %s --full to see complete text)\"%s\n", \
-        substr($0, 1, starts[col] - 1), prefix, UNIT_COUNT, id, substr($0, ends[col] + 1)
+      printf "%s\"%s... +%d chars, show --full\"%s\n", \
+        substr($0, 1, starts[col] - 1), prefix, UNIT_COUNT - max, substr($0, ends[col] + 1)
       next
     }
     { rows = 0; print }

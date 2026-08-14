@@ -1701,8 +1701,8 @@ SH
 # of kilobytes of prose that a startup turn only needs the lede of. The cap must
 # cut that text and nothing else: every row still appears, every other field
 # survives byte-identical, a reason at or under the cap is untouched, and a cut
-# reason stays a single well-formed field carrying tasks-axi's own
-# truncated-title marker.
+# reason stays a single well-formed field ending in the terse marker that names
+# what was withheld without restating the row's own task id.
 test_backlog_hold_reason_cap_cuts_only_that_field() {
   local rec root home fakebin out
   rec=$(new_world backlog-hold-reason-cap)
@@ -1727,19 +1727,27 @@ EOF
   # Over the cap, unquoted in the tool's own output: cut at the cap, marked, and
   # quoted by the cap itself because the marker contains a comma. The in-flight
   # group gets the same treatment as the held group, never an exception.
-  assert_contains "$out" '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,"PR 1 open and CI green at 3d7e916 awaiti... (truncated, 139 chars total - use show long-plain --full to see complete text)"' \
+  assert_contains "$out" '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,"PR 1 open and CI green at 3d7e916 awaiti... +99 chars, show --full"' \
     "an over-cap in-flight hold reason was not cut, marked, and re-quoted intact"
 
   # Over the cap and already quoted for its own commas: the surrounding row,
   # including the quoted title that also contains a comma, is untouched.
-  assert_contains "$out" '  long-commas,queued,ship,firstmate,"A quoted, title",none,captain,"PR 1 open and CI green at 3d7e916; await... (truncated, 150 chars total - use show long-commas --full to see complete text)"' \
+  assert_contains "$out" '  long-commas,queued,ship,firstmate,"A quoted, title",none,captain,"PR 1 open and CI green at 3d7e916; await... +110 chars, show --full"' \
     "an over-cap quoted hold reason was cut without preserving the rest of the row"
 
   # Commas AND escaped quotes: an escape sequence counts and cuts as the one
   # character it encodes, and it survives the cut still escaped, so the row
   # remains a well-formed field sequence.
-  assert_contains "$out" '  tricky-hold,queued,ship,firstmate,Tricky row,none,captain,"he said \"yes, maybe\", then a, comma, and... (truncated, 73 chars total - use show tricky-hold --full to see complete text)"' \
+  assert_contains "$out" '  tricky-hold,queued,ship,firstmate,Tricky row,none,captain,"he said \"yes, maybe\", then a, comma, and... +33 chars, show --full"' \
     "a hold reason carrying commas and escaped quotes was not cut on a character boundary with its field structure intact"
+
+  # The marker never restates the id the reader is already looking at: it is the
+  # row's own first field, and on long ids repeating it once per cut row costs
+  # back more than half of what capping the field saves.
+  assert_not_contains "$out" "show long-plain --full" \
+    "the truncation marker restated the row's own task id"
+  assert_not_contains "$out" "show tricky-hold --full" \
+    "the truncation marker restated the row's own task id"
 
   # A row whose hold_reason is the tool's own empty marker is left alone.
   assert_contains "$out" '  blocked-followup,queued,scout,firstmate,Follow the long one,long-plain,"-","-"' \
@@ -1770,7 +1778,7 @@ EOF
 
   assert_contains "$out" "each hold reason capped at 120 characters" \
     "the compact listing did not declare its default hold-reason cap"
-  assert_contains "$out" '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,"PR 1 open and CI green at 3d7e916 awaiting the captain review and merge decision plus a rollout note that must not reach... (truncated, 139 chars total - use show long-plain --full to see complete text)"' \
+  assert_contains "$out" '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,"PR 1 open and CI green at 3d7e916 awaiting the captain review and merge decision plus a rollout note that must not reach... +19 chars, show --full"' \
     "the default cap did not cut an over-length hold reason at 120 characters"
   assert_contains "$out" "  short-hold,queued,ship,firstmate,Short reason,none,captain,captain choice pending" \
     "the default cap altered a hold reason well under it"
