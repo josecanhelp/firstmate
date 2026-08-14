@@ -126,10 +126,15 @@
 #   - `done` rows are never listed. Retained completion history belongs to the
 #     reporting surfaces (bin/fm-bearings-snapshot.sh, /ahoy), and at startup it
 #     is pure weight - 10 done rows cost 3.3KB in an observed main-home digest.
-#   - Every in-flight, held, and blocked row is listed IN FULL, with its
+#   - Every in-flight, held, and blocked row is listed, with its
 #     hold_kind/hold_reason and blocked_by. Those are the rows AGENTS.md
 #     sections 7 and 10 make actionable at startup, so they are never bounded
-#     away.
+#     away. Only their hold_reason text is bounded, by
+#     FM_SESSION_START_HOLD_REASON_LIMIT, default 120 characters: tasks-axi
+#     truncates title but prints this field whole, and a captain-written hold
+#     reason is rationale prose - 73 held rows cost 37.9KB of an observed 95KB
+#     digest. A cut reason carries tasks-axi's own truncated-title marker
+#     naming the command that shows the rest.
 #   - Only the plain queued (dispatchable-now) listing is bounded, by
 #     FM_SESSION_START_QUEUED_LIMIT, default 20. Anything it omits is disclosed
 #     with an exact remainder count and the command that shows the rest, so a
@@ -349,6 +354,8 @@ STATUS_TAIL=${FM_SESSION_START_STATUS_TAIL:-5}
 case "$STATUS_TAIL" in ''|*[!0-9]*) STATUS_TAIL=5 ;; esac
 QUEUED_LIMIT=${FM_SESSION_START_QUEUED_LIMIT:-20}
 case "$QUEUED_LIMIT" in ''|*[!0-9]*|0) QUEUED_LIMIT=20 ;; esac
+HOLD_REASON_LIMIT=${FM_SESSION_START_HOLD_REASON_LIMIT:-120}
+case "$HOLD_REASON_LIMIT" in ''|*[!0-9]*|0) HOLD_REASON_LIMIT=120 ;; esac
 BACKLOG_FIELDS=blocked_by,hold_kind,hold_reason
 
 RULE='================================================================================'
@@ -466,6 +473,96 @@ print_ready_queued_bounded() {
   '
 }
 
+# Cap the hold_reason field of every task row in a `tasks-axi list` listing.
+# `tasks-axi list` truncates title but prints hold_reason whole, and a hold
+# reason is captain-written rationale prose: 73 held rows cost 37.9KB of an
+# observed 95KB main-home digest, 40% of the whole thing, for text the startup
+# turn only needs the lede of. The rows themselves are never dropped (AGENTS.md
+# sections 7 and 10 make each one actionable at startup) - only this one field
+# is cut, and it is cut with the marker tasks-axi already uses for a truncated
+# title, so the reader recognizes one convention and knows the command that
+# reaches the rest.
+#
+# Field structure is preserved exactly. The listing is comma-separated with
+# backslash-escaped quoted fields, so the cut walks the row rather than
+# splitting on commas: every other field is passed through byte-identical, an
+# escape sequence counts and cuts as the single character it encodes, and the
+# replacement field is always quoted because the marker contains a comma. The
+# hold_reason column is read from the row's own {...} header rather than assumed
+# to be last, and a listing without that column (`tasks-axi ready`) passes
+# through untouched.
+cap_axi_hold_reason() {
+  awk -v max="$HOLD_REASON_LIMIT" '
+    # split_row: record the start and end index of every top-level field,
+    # honoring quoting and backslash escapes. Returns the field count.
+    function split_row(line, starts, ends,   i, c, n, f, instr) {
+      n = length(line); f = 1; starts[1] = 1; instr = 0
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (instr) {
+          if (c == "\\") { i++; continue }
+          if (c == "\"") instr = 0
+          continue
+        }
+        if (c == "\"") { instr = 1; continue }
+        if (c == ",") { ends[f] = i - 1; f++; starts[f] = i + 1 }
+      }
+      ends[f] = n
+      return f
+    }
+    function unquote(raw) {
+      if (length(raw) >= 2 && substr(raw, 1, 1) == "\"" && substr(raw, length(raw), 1) == "\"") {
+        return substr(raw, 2, length(raw) - 2)
+      }
+      return raw
+    }
+    # cut_units: set UNIT_COUNT to the encoded text length in characters (an
+    # escape sequence is one character) and return the still-encoded prefix of
+    # its first `keep` characters, always ending on an escape-sequence boundary.
+    function cut_units(inner, keep,   i, n, c, u, count, out) {
+      n = length(inner); i = 1; count = 0; out = ""
+      while (i <= n) {
+        c = substr(inner, i, 1)
+        if (c == "\\") {
+          if (i == n) { i++; continue }  # malformed lone trailing backslash
+          u = substr(inner, i, 2); i += 2
+        } else {
+          u = c; i++
+        }
+        count++
+        if (count <= keep) out = out u
+      }
+      UNIT_COUNT = count
+      return out
+    }
+    /^tasks\[/ {
+      col = 0
+      if (match($0, /\{[^}]*\}/)) {
+        header = substr($0, RSTART + 1, RLENGTH - 2)
+        names_n = split(header, names, ",")
+        for (i = 1; i <= names_n; i++) if (names[i] == "hold_reason") col = i
+      }
+      rows = 1
+      print
+      next
+    }
+    rows && col > 0 && /^[[:space:]]/ {
+      fields = split_row($0, starts, ends)
+      if (col > fields) { print; next }
+      reason = unquote(substr($0, starts[col], ends[col] - starts[col] + 1))
+      prefix = cut_units(reason, max)
+      if (UNIT_COUNT <= max) { print; next }
+      id = substr($0, starts[1], ends[1] - starts[1] + 1)
+      sub(/^[[:space:]]+/, "", id)
+      id = unquote(id)
+      printf "%s\"%s... (truncated, %d chars total - use show %s --full to see complete text)\"%s\n", \
+        substr($0, 1, starts[col] - 1), prefix, UNIT_COUNT, id, substr($0, ends[col] + 1)
+      next
+    }
+    { rows = 0; print }
+  '
+}
+
 print_backlog_tasks_axi_compact() {
   local path=$1 in_flight held blocked ready err
   if ! in_flight=$(tasks-axi list --file "$path" --state in_flight --fields "$BACKLOG_FIELDS" 2>&1); then
@@ -477,14 +574,14 @@ print_backlog_tasks_axi_compact() {
   elif ! ready=$(tasks-axi ready --file "$path" 2>&1); then
     err=$ready
   else
-    printf 'compact backlog listing (tasks-axi; done rows omitted; every in-flight, held, and blocked row shown in full; ready queued bounded to %s; task bodies omitted)\n' \
-      "$QUEUED_LIMIT"
+    printf 'compact backlog listing (tasks-axi; done rows omitted; every in-flight, held, and blocked row shown, each hold reason capped at %s characters; ready queued bounded to %s; task bodies omitted)\n' \
+      "$HOLD_REASON_LIMIT" "$QUEUED_LIMIT"
     printf '\nin flight:\n'
-    printf '%s\n' "$in_flight" | strip_axi_help
+    printf '%s\n' "$in_flight" | strip_axi_help | cap_axi_hold_reason
     printf '\nheld (captain- or time-gated; an in-flight item that is also held appears in both groups):\n'
-    printf '%s\n' "$held" | strip_axi_help
+    printf '%s\n' "$held" | strip_axi_help | cap_axi_hold_reason
     printf '\nblocked queued:\n'
-    printf '%s\n' "$blocked" | strip_axi_help
+    printf '%s\n' "$blocked" | strip_axi_help | cap_axi_hold_reason
     printf '\nready queued (dispatchable now):\n'
     print_ready_queued_bounded "$ready" "$path"
     return 0

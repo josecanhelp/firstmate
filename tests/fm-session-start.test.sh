@@ -16,8 +16,11 @@
 #   - status-tail bounding, default and FM_SESSION_START_STATUS_TAIL override
 #   - the per-line status-tail cap and its truncation marker
 #   - startup backlog composition: done rows dropped, every in-flight/held/
-#     blocked row kept whole, the dispatchable queued listing bounded with an
+#     blocked row kept, the dispatchable queued listing bounded with an
 #     exact disclosed remainder
+#   - the hold_reason cap: default and override, cut only on that field, row
+#     structure and every other field preserved through commas and escaped
+#     quotes
 #   - orphan status logs whose task meta has already disappeared
 #   - per-task endpoint-liveness lines for a live and a dead recorded target,
 #     tmux and herdr both
@@ -1555,7 +1558,7 @@ EOF
   out=$(FM_FAKE_TASKS_AXI_LOG="$log" FM_FAKE_TASKS_AXI_READY=3 \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "compact backlog listing (tasks-axi; done rows omitted; every in-flight, held, and blocked row shown in full; ready queued bounded to 20; task bodies omitted)" \
+  assert_contains "$out" "compact backlog listing (tasks-axi; done rows omitted; every in-flight, held, and blocked row shown, each hold reason capped at 120 characters; ready queued bounded to 20; task bodies omitted)" \
     "compatible tasks-axi backend did not render the compact backlog listing"
   assert_contains "$out" "tasks[1]{id,state,kind,repo,title,blocked_by,hold_kind,hold_reason}:" \
     "tasks-axi compact listing omitted the expected structured field header"
@@ -1628,6 +1631,151 @@ EOF
     "the queued bound swallowed an in-flight row"
 
   pass "the startup backlog bound cuts only dispatchable queued rows and discloses the remainder exactly"
+}
+
+# make_fake_tasks_axi_hold_reasons <fakebin>: a tasks-axi boundary whose rows
+# exercise every hold_reason shape the real tool emits - a short unquoted
+# reason, a long unquoted one, a long one quoted for its commas, and one
+# carrying both commas and backslash-escaped quotes - across the in-flight,
+# held, and blocked groups, so the cap can be checked for what it must keep as
+# well as what it must cut.
+FAKE_HOLD_REASON_SHORT='captain choice pending'
+FAKE_HOLD_REASON_LONG_PLAIN='PR 1 open and CI green at 3d7e916 awaiting the captain review and merge decision plus a rollout note that must not reach the startup digest'
+FAKE_HOLD_REASON_LONG_COMMAS='PR 1 open and CI green at 3d7e916; awaiting the captain review and merge decision, plus the rollout note that must not reach the startup digest at all'
+FAKE_HOLD_REASON_TRICKY='he said \"yes, maybe\", then a, comma, and a long tail that must not appear'
+
+make_fake_tasks_axi_hold_reasons() {
+  local fakebin=$1
+  cat > "$fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+set -u
+task_header() {
+  printf 'count: %s\n' "\$1"
+  printf 'tasks[%s]{id,state,kind,repo,title,blocked_by,hold_kind,hold_reason}:\n' "\$1"
+}
+case "\${1:-}" in
+  --version|-v|-V) printf '%s\n' '0.2.4'; exit 0 ;;
+  update)
+    [ "\${2:-}" = --help ] && { printf '%s\n' 'usage: tasks-axi update <id> [--archive-body]'; exit 0; }
+    ;;
+  mv)
+    [ "\${2:-}" = --help ] && { printf '%s\n' 'usage: tasks-axi mv <dest> [<id>...]'; exit 0; }
+    ;;
+  ready)
+    printf 'count: 0\n'
+    printf 'ready[0]{id,state,kind,repo,title}:\n'
+    exit 0
+    ;;
+  list)
+    case "\$*" in
+      *'--state in_flight'*)
+        task_header 1
+        printf '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,%s\n' \\
+          '$FAKE_HOLD_REASON_LONG_PLAIN'
+        ;;
+      *'--state held'*)
+        task_header 3
+        printf '  short-hold,queued,ship,firstmate,Short reason,none,captain,%s\n' '$FAKE_HOLD_REASON_SHORT'
+        printf '  long-commas,queued,ship,firstmate,"A quoted, title",none,captain,"%s"\n' \\
+          '$FAKE_HOLD_REASON_LONG_COMMAS'
+        printf '  tricky-hold,queued,ship,firstmate,Tricky row,none,captain,"%s"\n' '$FAKE_HOLD_REASON_TRICKY'
+        ;;
+      *'--state queued'*'--blocked'*)
+        task_header 1
+        printf '  blocked-followup,queued,scout,firstmate,Follow the long one,long-plain,"-","-"\n'
+        ;;
+      *) printf '%s\n' 'unexpected listing' >&2; exit 9 ;;
+    esac
+    printf 'help[1]:\n'
+    printf '%s\n' '  - Run \`tasks-axi show <id> --full\` for full notes on a task'
+    exit 0
+    ;;
+esac
+exit 1
+SH
+  chmod +x "$fakebin/tasks-axi"
+}
+
+# The hold reason is the one field tasks-axi prints whole, and this fleet's
+# reasons are captain-written rationale paragraphs, so the digest carried tens
+# of kilobytes of prose that a startup turn only needs the lede of. The cap must
+# cut that text and nothing else: every row still appears, every other field
+# survives byte-identical, a reason at or under the cap is untouched, and a cut
+# reason stays a single well-formed field carrying tasks-axi's own
+# truncated-title marker.
+test_backlog_hold_reason_cap_cuts_only_that_field() {
+  local rec root home fakebin out
+  rec=$(new_world backlog-hold-reason-cap)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_tasks_axi_hold_reasons "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf '# Backlog\n\n## In flight\n\n## Queued\n' > "$home/data/backlog.md"
+
+  out=$(FM_SESSION_START_HOLD_REASON_LIMIT=40 \
+    run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+
+  assert_contains "$out" "each hold reason capped at 40 characters" \
+    "the compact listing did not declare the hold-reason cap it applied"
+
+  # Under the cap: byte-identical, no marker, no added quoting.
+  assert_contains "$out" "  short-hold,queued,ship,firstmate,Short reason,none,captain,captain choice pending" \
+    "a hold reason under the cap was not passed through unchanged"
+
+  # Over the cap, unquoted in the tool's own output: cut at the cap, marked, and
+  # quoted by the cap itself because the marker contains a comma. The in-flight
+  # group gets the same treatment as the held group, never an exception.
+  assert_contains "$out" '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,"PR 1 open and CI green at 3d7e916 awaiti... (truncated, 139 chars total - use show long-plain --full to see complete text)"' \
+    "an over-cap in-flight hold reason was not cut, marked, and re-quoted intact"
+
+  # Over the cap and already quoted for its own commas: the surrounding row,
+  # including the quoted title that also contains a comma, is untouched.
+  assert_contains "$out" '  long-commas,queued,ship,firstmate,"A quoted, title",none,captain,"PR 1 open and CI green at 3d7e916; await... (truncated, 150 chars total - use show long-commas --full to see complete text)"' \
+    "an over-cap quoted hold reason was cut without preserving the rest of the row"
+
+  # Commas AND escaped quotes: an escape sequence counts and cuts as the one
+  # character it encodes, and it survives the cut still escaped, so the row
+  # remains a well-formed field sequence.
+  assert_contains "$out" '  tricky-hold,queued,ship,firstmate,Tricky row,none,captain,"he said \"yes, maybe\", then a, comma, and... (truncated, 73 chars total - use show tricky-hold --full to see complete text)"' \
+    "a hold reason carrying commas and escaped quotes was not cut on a character boundary with its field structure intact"
+
+  # A row whose hold_reason is the tool's own empty marker is left alone.
+  assert_contains "$out" '  blocked-followup,queued,scout,firstmate,Follow the long one,long-plain,"-","-"' \
+    "a blocked row without a hold reason was altered by the cap"
+
+  assert_not_contains "$out" "must not reach the startup digest" \
+    "the cut hold-reason tail still reached the startup digest"
+  assert_not_contains "$out" "long tail that must not appear" \
+    "the cut hold-reason tail still reached the startup digest"
+
+  pass "the startup hold-reason cap cuts only that field and leaves every row and every other field intact"
+}
+
+# The cap ships on by default, so a home that sets nothing still pays bounded
+# hold reasons.
+test_backlog_hold_reason_cap_defaults_to_120() {
+  local rec root home fakebin out
+  rec=$(new_world backlog-hold-reason-default)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_tasks_axi_hold_reasons "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf '# Backlog\n\n## In flight\n\n## Queued\n' > "$home/data/backlog.md"
+
+  out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+
+  assert_contains "$out" "each hold reason capped at 120 characters" \
+    "the compact listing did not declare its default hold-reason cap"
+  assert_contains "$out" '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,"PR 1 open and CI green at 3d7e916 awaiting the captain review and merge decision plus a rollout note that must not reach... (truncated, 139 chars total - use show long-plain --full to see complete text)"' \
+    "the default cap did not cut an over-length hold reason at 120 characters"
+  assert_contains "$out" "  short-hold,queued,ship,firstmate,Short reason,none,captain,captain choice pending" \
+    "the default cap altered a hold reason well under it"
+
+  pass "the startup hold-reason cap defaults to 120 characters with no configuration"
 }
 
 test_backlog_compact_manual_backend_skips_indented_bodies() {
@@ -2423,6 +2571,8 @@ test_endpoint_liveness_herdr
 test_composition_invokes_real_scripts
 test_backlog_compact_tasks_axi_omits_bodies_and_keeps_metadata
 test_backlog_queued_bound_discloses_its_remainder
+test_backlog_hold_reason_cap_cuts_only_that_field
+test_backlog_hold_reason_cap_defaults_to_120
 test_backlog_compact_manual_backend_skips_indented_bodies
 test_backlog_compact_tasks_axi_unavailable_uses_manual_fallback
 test_fleet_digest_empty_fleet
