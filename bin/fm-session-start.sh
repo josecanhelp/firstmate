@@ -496,8 +496,26 @@ print_ready_queued_bounded() {
 # hold_reason column is read from the row's own {...} header rather than assumed
 # to be last, and a listing without that column (`tasks-axi ready`) passes
 # through untouched.
+#
+# The cap counts characters, not bytes, the same invariant bin/fm-line-cap-lib.sh
+# states for the other digest cut: a multibyte character is one unit and is never
+# halved into an invalid sequence, and "+N chars" is a character count. LC_ALL=C
+# makes every awk walk bytes rather than leaving that to the locale (macOS ships
+# awk version 20200816, which has no multibyte substr), so the UTF-8 continuation
+# bytes are gathered onto their lead byte here and the result is identical on
+# every awk. Plain ASCII, which hold reasons are in practice, is unaffected.
+#
+# A reason is cut only when cutting actually saves bytes. The marker is 24
+# characters plus the withheld-count digits, and it forces the two quotes on a
+# field that did not already carry them, so a reason a few characters over the
+# cap renders LONGER than the text it replaced, and reads worse ("... +1 chars").
+# Those rows pass through exactly as they render with no cap at all, unquoted if
+# they arrived unquoted. The threshold is the measured length of the replacement
+# against the field it would replace, not a constant, so it stays right for an
+# already-quoted field and as the marker or the digit count changes.
 cap_axi_hold_reason() {
-  awk -v max="$HOLD_REASON_LIMIT" '
+  LC_ALL=C awk -v max="$HOLD_REASON_LIMIT" '
+    BEGIN { for (b = 128; b <= 191; b++) CONT[sprintf("%c", b)] = 1 }
     # split_row: record the start and end index of every top-level field,
     # honoring quoting and backslash escapes. Returns the field count.
     function split_row(line, starts, ends,   i, c, n, f, instr) {
@@ -522,8 +540,9 @@ cap_axi_hold_reason() {
       return raw
     }
     # cut_units: set UNIT_COUNT to the encoded text length in characters (an
-    # escape sequence is one character) and return the still-encoded prefix of
-    # its first `keep` characters, always ending on an escape-sequence boundary.
+    # escape sequence is one character, and so is a multibyte character) and
+    # return the still-encoded prefix of its first `keep` characters, always
+    # ending on a whole unit.
     function cut_units(inner, keep,   i, n, c, u, count, out) {
       n = length(inner); i = 1; count = 0; out = ""
       while (i <= n) {
@@ -533,6 +552,13 @@ cap_axi_hold_reason() {
           u = substr(inner, i, 2); i += 2
         } else {
           u = c; i++
+        }
+        # Gather the UTF-8 continuation bytes of a multibyte character onto the
+        # unit its lead byte opened, so the cut never lands inside one. A stray
+        # continuation byte in malformed input rides along with the unit before
+        # it rather than being emitted alone.
+        while (i <= n && (substr(inner, i, 1) in CONT)) {
+          u = u substr(inner, i, 1); i++
         }
         count++
         if (count <= keep) out = out u
@@ -554,11 +580,12 @@ cap_axi_hold_reason() {
     rows && col > 0 && /^[[:space:]]/ {
       fields = split_row($0, starts, ends)
       if (col > fields) { print; next }
-      reason = unquote(substr($0, starts[col], ends[col] - starts[col] + 1))
-      prefix = cut_units(reason, max)
+      raw = substr($0, starts[col], ends[col] - starts[col] + 1)
+      prefix = cut_units(unquote(raw), max)
       if (UNIT_COUNT <= max) { print; next }
-      printf "%s\"%s... +%d chars, show --full\"%s\n", \
-        substr($0, 1, starts[col] - 1), prefix, UNIT_COUNT - max, substr($0, ends[col] + 1)
+      capped = "\"" prefix "... +" (UNIT_COUNT - max) " chars, show --full\""
+      if (length(capped) >= length(raw)) { print; next }
+      printf "%s%s%s\n", substr($0, 1, starts[col] - 1), capped, substr($0, ends[col] + 1)
       next
     }
     { rows = 0; print }

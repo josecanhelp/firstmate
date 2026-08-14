@@ -20,7 +20,8 @@
 #     exact disclosed remainder
 #   - the hold_reason cap: default and override, cut only on that field, row
 #     structure and every other field preserved through commas and escaped
-#     quotes
+#     quotes, the cut landing on a character rather than a byte boundary, and
+#     the break-even band where cutting would cost more than it saves
 #   - orphan status logs whose task meta has already disappeared
 #   - per-task endpoint-liveness lines for a live and a dead recorded target,
 #     tmux and herdr both
@@ -1640,7 +1641,7 @@ EOF
 # held, and blocked groups, so the cap can be checked for what it must keep as
 # well as what it must cut.
 FAKE_HOLD_REASON_SHORT='captain choice pending'
-FAKE_HOLD_REASON_LONG_PLAIN='PR 1 open and CI green at 3d7e916 awaiting the captain review and merge decision plus a rollout note that must not reach the startup digest'
+FAKE_HOLD_REASON_LONG_PLAIN='PR 1 open and CI green at 3d7e916 awaiting the captain review and merge decision plus a rollout note that must not reach the startup digest at any point in a startup turn'
 FAKE_HOLD_REASON_LONG_COMMAS='PR 1 open and CI green at 3d7e916; awaiting the captain review and merge decision, plus the rollout note that must not reach the startup digest at all'
 FAKE_HOLD_REASON_TRICKY='he said \"yes, maybe\", then a, comma, and a long tail that must not appear'
 
@@ -1727,7 +1728,7 @@ EOF
   # Over the cap, unquoted in the tool's own output: cut at the cap, marked, and
   # quoted by the cap itself because the marker contains a comma. The in-flight
   # group gets the same treatment as the held group, never an exception.
-  assert_contains "$out" '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,"PR 1 open and CI green at 3d7e916 awaiti... +99 chars, show --full"' \
+  assert_contains "$out" '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,"PR 1 open and CI green at 3d7e916 awaiti... +130 chars, show --full"' \
     "an over-cap in-flight hold reason was not cut, marked, and re-quoted intact"
 
   # Over the cap and already quoted for its own commas: the surrounding row,
@@ -1778,12 +1779,135 @@ EOF
 
   assert_contains "$out" "each hold reason capped at 120 characters" \
     "the compact listing did not declare its default hold-reason cap"
-  assert_contains "$out" '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,"PR 1 open and CI green at 3d7e916 awaiting the captain review and merge decision plus a rollout note that must not reach... +19 chars, show --full"' \
+  assert_contains "$out" '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,"PR 1 open and CI green at 3d7e916 awaiting the captain review and merge decision plus a rollout note that must not reach... +50 chars, show --full"' \
     "the default cap did not cut an over-length hold reason at 120 characters"
   assert_contains "$out" "  short-hold,queued,ship,firstmate,Short reason,none,captain,captain choice pending" \
     "the default cap altered a hold reason well under it"
 
   pass "the startup hold-reason cap defaults to 120 characters with no configuration"
+}
+
+# make_fake_tasks_axi_hold_reason_edges <fakebin>: a tasks-axi boundary for the
+# two edges of the cut itself. One reason puts a multibyte character across the
+# cut point. The others sit either side of the length at which swapping text for
+# the marker stops saving bytes, including two of the identical character
+# length - one already quoted, one not - because the two quotes the cap has to
+# add to an unquoted field are part of what the marker costs.
+FAKE_HOLD_REASON_MULTIBYTE='PR 3 needs a rerun → merge then review a→ and a long multibyte tail withheld'
+FAKE_HOLD_REASON_BAND='holding until the captain picks a rollout order for this rerun today'
+FAKE_HOLD_REASON_BAND_QUOTED='holding, until the captain picks a rollout order for this rerun soon'
+FAKE_HOLD_REASON_OVER_BAND='holding until the captain picks a rollout order for this rerun so far'
+FAKE_HOLD_REASON_FAR_PAST='blocked on the captain to approve the staged migration plan before this rerun can go near production'
+
+make_fake_tasks_axi_hold_reason_edges() {
+  local fakebin=$1
+  cat > "$fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+set -u
+task_header() {
+  printf 'count: %s\n' "\$1"
+  printf 'tasks[%s]{id,state,kind,repo,title,blocked_by,hold_kind,hold_reason}:\n' "\$1"
+}
+case "\${1:-}" in
+  --version|-v|-V) printf '%s\n' '0.2.4'; exit 0 ;;
+  update)
+    [ "\${2:-}" = --help ] && { printf '%s\n' 'usage: tasks-axi update <id> [--archive-body]'; exit 0; }
+    ;;
+  mv)
+    [ "\${2:-}" = --help ] && { printf '%s\n' 'usage: tasks-axi mv <dest> [<id>...]'; exit 0; }
+    ;;
+  ready)
+    printf 'count: 0\n'
+    printf 'ready[0]{id,state,kind,repo,title}:\n'
+    exit 0
+    ;;
+  list)
+    case "\$*" in
+      *'--state in_flight'*)
+        task_header 1
+        printf '  multibyte-hold,in_flight,ship,firstmate,Multibyte reason,none,captain,%s\n' \\
+          '$FAKE_HOLD_REASON_MULTIBYTE'
+        ;;
+      *'--state held'*)
+        task_header 4
+        printf '  band-hold,queued,ship,firstmate,Break even,none,captain,%s\n' '$FAKE_HOLD_REASON_BAND'
+        printf '  band-quoted-hold,queued,ship,firstmate,Break even quoted,none,captain,"%s"\n' \\
+          '$FAKE_HOLD_REASON_BAND_QUOTED'
+        printf '  over-band-hold,queued,ship,firstmate,One past break even,none,captain,%s\n' \\
+          '$FAKE_HOLD_REASON_OVER_BAND'
+        printf '  far-past-hold,queued,ship,firstmate,Far past break even,none,captain,%s\n' \\
+          '$FAKE_HOLD_REASON_FAR_PAST'
+        ;;
+      *'--state queued'*'--blocked'*)
+        task_header 0
+        ;;
+      *) printf '%s\n' 'unexpected listing' >&2; exit 9 ;;
+    esac
+    printf 'help[1]:\n'
+    printf '%s\n' '  - Run \`tasks-axi show <id> --full\` for full notes on a task'
+    exit 0
+    ;;
+esac
+exit 1
+SH
+  chmod +x "$fakebin/tasks-axi"
+}
+
+# The two edges of the cut, both of which decide bytes an LLM then reads. The
+# cap counts characters, the same invariant bin/fm-line-cap-lib.sh states for the
+# other digest cut, so a cut point that lands inside a multibyte character takes
+# the whole character rather than severing it into an invalid byte. And the
+# marker plus the quotes it forces is itself text: under the length where it
+# costs less than the text it replaces, cutting makes the row LONGER, so a reason
+# in that band renders exactly as it does with no cap at all.
+test_backlog_hold_reason_cap_cuts_on_character_and_only_when_it_saves() {
+  local rec root home fakebin out
+  rec=$(new_world backlog-hold-reason-edges)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_tasks_axi_hold_reason_edges "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf '# Backlog\n\n## In flight\n\n## Queued\n' > "$home/data/backlog.md"
+
+  out=$(FM_SESSION_START_HOLD_REASON_LIMIT=40 \
+    run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+
+  # The cut falls between character 40 and a multibyte character, so both sides
+  # of it are whole characters: the kept text ends on one, and the 36 withheld
+  # are counted as characters, not as the 38 bytes they occupy.
+  assert_contains "$out" '  multibyte-hold,in_flight,ship,firstmate,Multibyte reason,none,captain,"PR 3 needs a rerun → merge then review a... +36 chars, show --full"' \
+    "the cap did not cut a multibyte hold reason on a character boundary with a character-counted remainder"
+
+  # Whole-digest form of the same invariant: no severed sequence anywhere.
+  printf '%s\n' "$out" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+    || fail "the rendered digest carried an invalid UTF-8 sequence after the hold-reason cut"
+
+  # 68 characters, unquoted: the marker plus the two quotes the cap would have to
+  # add costs exactly what it would remove, so the row is left alone entirely.
+  assert_contains "$out" "  band-hold,queued,ship,firstmate,Break even,none,captain,$FAKE_HOLD_REASON_BAND" \
+    "a hold reason in the break-even band was not passed through byte-identical"
+  assert_not_contains "$out" '  band-hold,queued,ship,firstmate,Break even,none,captain,"' \
+    "a hold reason in the break-even band was quoted by a cut that saved nothing"
+
+  # The same 68 characters already quoted for its own comma: those two quotes are
+  # spent either way, so here the cut does save bytes and is taken. The threshold
+  # tracks what the marker really costs on the row in hand, not a constant.
+  assert_contains "$out" '  band-quoted-hold,queued,ship,firstmate,Break even quoted,none,captain,"holding, until the captain picks a rollo... +28 chars, show --full"' \
+    "an already-quoted hold reason of the same length was not cut, so the break-even guard ignored quotes it did not have to add"
+
+  # One character past the band, unquoted: the cut now saves a byte, so it runs.
+  assert_contains "$out" '  over-band-hold,queued,ship,firstmate,One past break even,none,captain,"holding until the captain picks a rollou... +29 chars, show --full"' \
+    "the first hold reason past the break-even band was not cut"
+
+  # Well past it, where the cap does the work it exists for.
+  assert_contains "$out" '  far-past-hold,queued,ship,firstmate,Far past break even,none,captain,"blocked on the captain to approve the st... +60 chars, show --full"' \
+    "a hold reason well past the break-even band was not cut"
+  assert_not_contains "$out" "can go near production" \
+    "the cut hold-reason tail still reached the startup digest"
+
+  pass "the startup hold-reason cap cuts on character boundaries and only when the cut saves bytes"
 }
 
 test_backlog_compact_manual_backend_skips_indented_bodies() {
@@ -2581,6 +2705,7 @@ test_backlog_compact_tasks_axi_omits_bodies_and_keeps_metadata
 test_backlog_queued_bound_discloses_its_remainder
 test_backlog_hold_reason_cap_cuts_only_that_field
 test_backlog_hold_reason_cap_defaults_to_120
+test_backlog_hold_reason_cap_cuts_on_character_and_only_when_it_saves
 test_backlog_compact_manual_backend_skips_indented_bodies
 test_backlog_compact_tasks_axi_unavailable_uses_manual_fallback
 test_fleet_digest_empty_fleet
