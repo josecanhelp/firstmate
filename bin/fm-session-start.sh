@@ -156,7 +156,9 @@
 # title-line hold and blocked-by metadata remain visible while indented bodies
 # stay out of the startup digest; the same never-bound-a-held-or-blocked-row
 # rule applies, recognized there from the title line's own hold/blocked-by
-# markers.
+# markers. The hold_reason cap does not reach that path: it has no parsed
+# fields to cut, so each title line prints exactly as data/backlog.md holds it,
+# hold reason included.
 # Full bodies are targeted follow-up only: `tasks-axi show <id> --full` when
 # compatible tasks-axi is available, or `data/backlog.md` when the file body is
 # truly needed.
