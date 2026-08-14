@@ -134,7 +134,10 @@
 #     truncates title but prints this field whole, and a captain-written hold
 #     reason is rationale prose - 73 held rows cost 37.9KB of an observed 95KB
 #     digest. A cut reason ends in "... +N chars, show --full", naming both
-#     how much was withheld and the command that prints it.
+#     how much was withheld and the command that prints it. A reason past the
+#     limit is cut only where cutting saves space: the marker is itself text,
+#     so just over the limit it would cost more than it removes, and those
+#     rows render whole. The preamble states that rule rather than a hard cap.
 #   - Only the plain queued (dispatchable-now) listing is bounded, by
 #     FM_SESSION_START_QUEUED_LIMIT, default 20. Anything it omits is disclosed
 #     with an exact remainder count and the command that shows the rest, so a
@@ -603,7 +606,7 @@ print_backlog_tasks_axi_compact() {
   elif ! ready=$(tasks-axi ready --file "$path" 2>&1); then
     err=$ready
   else
-    printf 'compact backlog listing (tasks-axi; done rows omitted; every in-flight, held, and blocked row shown, each hold reason capped at %s characters; ready queued bounded to %s; task bodies omitted)\n' \
+    printf 'compact backlog listing (tasks-axi; done rows omitted; every in-flight, held, and blocked row shown, each hold reason past %s characters cut only where cutting saves space; ready queued bounded to %s; task bodies omitted)\n' \
       "$HOLD_REASON_LIMIT" "$QUEUED_LIMIT"
     printf '\nin flight:\n'
     printf '%s\n' "$in_flight" | strip_axi_help | cap_axi_hold_reason

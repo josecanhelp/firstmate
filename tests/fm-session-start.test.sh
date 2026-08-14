@@ -1559,7 +1559,7 @@ EOF
   out=$(FM_FAKE_TASKS_AXI_LOG="$log" FM_FAKE_TASKS_AXI_READY=3 \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "compact backlog listing (tasks-axi; done rows omitted; every in-flight, held, and blocked row shown, each hold reason capped at 120 characters; ready queued bounded to 20; task bodies omitted)" \
+  assert_contains "$out" "compact backlog listing (tasks-axi; done rows omitted; every in-flight, held, and blocked row shown, each hold reason past 120 characters cut only where cutting saves space; ready queued bounded to 20; task bodies omitted)" \
     "compatible tasks-axi backend did not render the compact backlog listing"
   assert_contains "$out" "tasks[1]{id,state,kind,repo,title,blocked_by,hold_kind,hold_reason}:" \
     "tasks-axi compact listing omitted the expected structured field header"
@@ -1718,7 +1718,7 @@ EOF
   out=$(FM_SESSION_START_HOLD_REASON_LIMIT=40 \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "each hold reason capped at 40 characters" \
+  assert_contains "$out" "each hold reason past 40 characters cut only where cutting saves space" \
     "the compact listing did not declare the hold-reason cap it applied"
 
   # Under the cap: byte-identical, no marker, no added quoting.
@@ -1777,7 +1777,7 @@ EOF
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "each hold reason capped at 120 characters" \
+  assert_contains "$out" "each hold reason past 120 characters cut only where cutting saves space" \
     "the compact listing did not declare its default hold-reason cap"
   assert_contains "$out" '  long-plain,in_flight,ship,firstmate,Long plain reason,none,captain,"PR 1 open and CI green at 3d7e916 awaiting the captain review and merge decision plus a rollout note that must not reach... +50 chars, show --full"' \
     "the default cap did not cut an over-length hold reason at 120 characters"
@@ -1788,12 +1788,15 @@ EOF
 }
 
 # make_fake_tasks_axi_hold_reason_edges <fakebin>: a tasks-axi boundary for the
-# two edges of the cut itself. One reason puts a multibyte character across the
-# cut point. The others sit either side of the length at which swapping text for
+# two edges of the cut itself. One reason straddles the cut with a multibyte
+# character: its two bytes sit at byte offsets 40 and 41, so a cut that counted
+# bytes would keep the first and drop the second and emit a severed sequence,
+# while a cut that counts characters keeps the whole character as the last one
+# it keeps. The others sit either side of the length at which swapping text for
 # the marker stops saving bytes, including two of the identical character
 # length - one already quoted, one not - because the two quotes the cap has to
 # add to an unquoted field are part of what the marker costs.
-FAKE_HOLD_REASON_MULTIBYTE='PR 3 needs a rerun → merge then review a→ and a long multibyte tail withheld'
+FAKE_HOLD_REASON_MULTIBYTE='held until the captain reads that exposé and the rest of it → is withheld from the digest'
 FAKE_HOLD_REASON_BAND='holding until the captain picks a rollout order for this rerun today'
 FAKE_HOLD_REASON_BAND_QUOTED='holding, until the captain picks a rollout order for this rerun soon'
 FAKE_HOLD_REASON_OVER_BAND='holding until the captain picks a rollout order for this rerun so far'
@@ -1874,13 +1877,14 @@ EOF
   out=$(FM_SESSION_START_HOLD_REASON_LIMIT=40 \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  # The cut falls between character 40 and a multibyte character, so both sides
-  # of it are whole characters: the kept text ends on one, and the 36 withheld
-  # are counted as characters, not as the 38 bytes they occupy.
-  assert_contains "$out" '  multibyte-hold,in_flight,ship,firstmate,Multibyte reason,none,captain,"PR 3 needs a rerun → merge then review a... +36 chars, show --full"' \
+  # The 40th character is the multibyte one, so it is kept whole rather than
+  # halved at byte 40, and the 49 withheld are counted as characters, not as the
+  # 51 bytes they occupy.
+  assert_contains "$out" '  multibyte-hold,in_flight,ship,firstmate,Multibyte reason,none,captain,"held until the captain reads that exposé... +49 chars, show --full"' \
     "the cap did not cut a multibyte hold reason on a character boundary with a character-counted remainder"
 
-  # Whole-digest form of the same invariant: no severed sequence anywhere.
+  # Whole-digest form of the same invariant: no severed sequence anywhere. A
+  # byte-counting cut leaves a bare 0xc3 here, which iconv rejects.
   printf '%s\n' "$out" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
     || fail "the rendered digest carried an invalid UTF-8 sequence after the hold-reason cut"
 
