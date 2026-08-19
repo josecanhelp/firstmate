@@ -213,36 +213,40 @@ fm_pr_head_valid() {
   [[ "$head" =~ ^[0-9a-f]{40}$|^[0-9a-f]{64}$ ]]
 }
 
+# The four readers below back this file's trust validation, so a stat that cannot
+# answer the format flags must not quietly become an unknown mode, device, link
+# count, or inode. Each one probes GNU flags first, then the BSD flags on PATH,
+# then the pinned BSD binary, because a GNU coreutils stat earlier on PATH
+# (Homebrew coreutils, nix, or any PATH prepend) rejects the BSD -f flags while
+# every read here discards stderr.
+# GNU flags must come first: `stat -f` is filesystem stat on GNU, so the reverse
+# order writes a partial filesystem dump instead of falling through, which is the
+# same trap bin/fm-watch.sh warns about.
+# This chain does NOT defend against a hostile PATH stat that lies in the format
+# it is asked for; that was equally true before and is out of scope here.
+# tests/fm-pr-lib.test.sh covers the GNU-shadowing case.
 fm_pr_file_mode() {
-  if [ "$(uname)" = Darwin ]; then
-    stat -f %Lp "$1" 2>/dev/null
-  else
-    stat -c %a "$1" 2>/dev/null
-  fi
+  stat -c %a "$1" 2>/dev/null ||
+    stat -f "%Lp" "$1" 2>/dev/null ||
+    /usr/bin/stat -f "%Lp" "$1" 2>/dev/null
 }
 
 fm_pr_file_device() {
-  if [ "$(uname)" = Darwin ]; then
-    stat -f %d "$1" 2>/dev/null
-  else
-    stat -c %d "$1" 2>/dev/null
-  fi
+  stat -c %d "$1" 2>/dev/null ||
+    stat -f "%d" "$1" 2>/dev/null ||
+    /usr/bin/stat -f "%d" "$1" 2>/dev/null
 }
 
 fm_pr_file_link_count() {
-  if [ "$(uname)" = Darwin ]; then
-    stat -f %l "$1" 2>/dev/null
-  else
-    stat -c %h "$1" 2>/dev/null
-  fi
+  stat -c %h "$1" 2>/dev/null ||
+    stat -f "%l" "$1" 2>/dev/null ||
+    /usr/bin/stat -f "%l" "$1" 2>/dev/null
 }
 
 fm_pr_file_inode() {
-  if [ "$(uname)" = Darwin ]; then
-    stat -f %i "$1" 2>/dev/null
-  else
-    stat -c %i "$1" 2>/dev/null
-  fi
+  stat -c %i "$1" 2>/dev/null ||
+    stat -f "%i" "$1" 2>/dev/null ||
+    /usr/bin/stat -f "%i" "$1" 2>/dev/null
 }
 
 fm_pr_file_identity() {
