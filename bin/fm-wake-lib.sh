@@ -65,11 +65,7 @@ fm_pid_identity() {
 }
 
 fm_path_mtime() {
-  if [ "$_FM_UNAME" = Darwin ]; then
-    stat -f %m "$1" 2>/dev/null
-  else
-    stat -c %Y "$1" 2>/dev/null
-  fi
+  stat -c %Y "$1" 2>/dev/null || /usr/bin/stat -f %m "$1" 2>/dev/null
 }
 
 fm_path_age() {
